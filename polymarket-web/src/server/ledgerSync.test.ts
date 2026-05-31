@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { ledgerMatchedTrades, mergeLedgerOpenOrders } from "./ledgerSync.js";
+import { ledgerMatchedTrades, mergeLedgerOpenOrders, syncLedgerRecordsFromTrades } from "./ledgerSync.js";
 import type { OpenOrderView } from "./openOrders.js";
 import type { TradeLedgerRecord } from "./tradeLedger.js";
 
@@ -114,5 +114,82 @@ describe("mergeLedgerOpenOrders", () => {
         ttlMs: 60_000
       })
     ).toEqual([]);
+  });
+
+  test("hides local live fallbacks once the order appears in CLOB trades", () => {
+    const liveRecord = { ...baseRecord, exchangeStatus: "live", response: { status: "live" } };
+
+    expect(
+      mergeLedgerOpenOrders([], [liveRecord], {
+        market: "condition-1",
+        nowMs: Date.parse("2026-05-31T10:00:20.000Z"),
+        officialTrades: [
+          {
+            id: "trade-1",
+            market: "condition-1",
+            maker_orders: [
+              {
+                order_id: "0xorder1",
+                asset_id: "asset-up"
+              }
+            ]
+          }
+        ]
+      })
+    ).toEqual([]);
+  });
+});
+
+describe("syncLedgerRecordsFromTrades", () => {
+  test("marks live ledger orders as matched when CLOB trades include the order id", () => {
+    const liveRecord = { ...baseRecord, exchangeStatus: "live", exchangeTradeIds: [], response: { status: "live" } };
+
+    const result = syncLedgerRecordsFromTrades([liveRecord], [
+      {
+        id: "trade-1",
+        taker_order_id: "0xorder1",
+        size: "5",
+        price: "0.66",
+        transaction_hash: "0xtx"
+      }
+    ]);
+
+    expect(result.changed).toBe(true);
+    expect(result.records[0]).toMatchObject({
+      exchangeStatus: "matched",
+      exchangeTradeIds: ["trade-1"],
+      response: {
+        status: "matched",
+        success: true,
+        takingAmount: "5",
+        makingAmount: "3.3",
+        tradeIDs: ["trade-1"],
+        transactionsHashes: ["0xtx"]
+      }
+    });
+  });
+
+  test("uses sell-side taking and making amounts when syncing sells", () => {
+    const liveRecord = {
+      ...baseRecord,
+      side: "SELL" as const,
+      exchangeStatus: "live",
+      exchangeTradeIds: [],
+      response: { status: "live" }
+    };
+
+    const result = syncLedgerRecordsFromTrades([liveRecord], [
+      {
+        id: "trade-1",
+        taker_order_id: "0xorder1",
+        size: "5",
+        price: "0.1"
+      }
+    ]);
+
+    expect(result.records[0].response).toMatchObject({
+      takingAmount: "0.5",
+      makingAmount: "5"
+    });
   });
 });

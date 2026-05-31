@@ -43,6 +43,7 @@ export interface LocalPortfolioSnapshotOptions {
   books: OrderBookSnapshot[];
   market?: LocalPortfolioMarket;
   ledgerRecords?: TradeLedgerRecord[];
+  trades?: Trade[];
 }
 
 interface ExposureAccumulator extends PositionExposure {
@@ -147,7 +148,7 @@ export function createLocalPortfolioService(config: TradingConfig, executor = cr
       const params = options.market?.conditionId ? { market: options.market.conditionId } : undefined;
       const ledgerRecords = options.ledgerRecords ?? [];
       const [trades, openOrders] = await Promise.all([
-        executor.listTrades(params),
+        options.trades ? Promise.resolve(options.trades) : executor.listTrades(params),
         executor.listOpenOrders(params)
       ]);
       const combinedTrades = [

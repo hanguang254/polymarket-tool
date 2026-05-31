@@ -8,8 +8,8 @@ import { WebSocketServer, type WebSocket } from "ws";
 import { loadConfig } from "./config.js";
 import { createBalanceService } from "./balance.js";
 import { fetchCryptoPriceToBeat } from "./cryptoPrice.js";
-import { mergeLedgerOpenOrders } from "./ledgerSync.js";
-import { createLocalPortfolioService } from "./localPortfolio.js";
+import { mergeLedgerOpenOrders, syncLedgerRecordsFromTrades } from "./ledgerSync.js";
+import { createClobLocalPortfolioExecutor, createLocalPortfolioService } from "./localPortfolio.js";
 import { OrderBookStore } from "./orderbook.js";
 import {
   computeNextRolloverSlug,
@@ -24,7 +24,7 @@ import {
 import { createOpenOrderService } from "./openOrders.js";
 import { fetchPolyEdgePositions } from "./positions.js";
 import { defaultPriceFeedConfig, PriceFeedBridge } from "./priceFeeds.js";
-import { JsonTradeLedger } from "./tradeLedger.js";
+import { JsonTradeLedger, type TradeLedgerRecord } from "./tradeLedger.js";
 import { createTradeService } from "./trading.js";
 
 const config = loadConfig();
@@ -35,7 +35,8 @@ const orderBooks = new OrderBookStore();
 const tradeService = createTradeService(config);
 const balanceService = createBalanceService(config);
 const openOrderService = createOpenOrderService(config);
-const localPortfolioService = createLocalPortfolioService(config);
+const localPortfolioExecutor = createClobLocalPortfolioExecutor(config);
+const localPortfolioService = createLocalPortfolioService(config, localPortfolioExecutor);
 const tradeLedger = new JsonTradeLedger(path.resolve(process.cwd(), "data", "trade-ledger.json"));
 let rolloverTimer: NodeJS.Timeout | undefined;
 
@@ -76,6 +77,15 @@ function localPortfolioMarket(market: PolymarketMarket | undefined) {
         outcomes: market.outcomes
       }
     : undefined;
+}
+
+async function syncedLedgerRecords(trades: unknown[]): Promise<TradeLedgerRecord[]> {
+  const records = await tradeLedger.list();
+  const synced = syncLedgerRecordsFromTrades(records, trades);
+  if (synced.changed) {
+    await tradeLedger.replace(synced.records);
+  }
+  return synced.records;
 }
 
 async function loadMarket(slug: string) {
@@ -174,7 +184,9 @@ app.get("/api/positions", async (_req, res) => {
     res.setHeader("Cache-Control", "no-store");
     if (config.tradingEnabled) {
       const currentMarket = marketBridge.getCurrentMarket();
-      const ledgerRecords = await tradeLedger.list();
+      const tradeParams = currentMarket?.conditionId ? { market: currentMarket.conditionId } : undefined;
+      const trades = currentMarket ? await localPortfolioExecutor.listTrades(tradeParams).catch(() => []) : [];
+      const ledgerRecords = await syncedLedgerRecords(trades);
       if (!currentMarket) {
         res.json({
           enabled: true,
@@ -191,9 +203,10 @@ app.get("/api/positions", async (_req, res) => {
       const positions = await localPortfolioService.snapshot({
         market: localPortfolioMarket(currentMarket),
         books: orderBooks.getAllSnapshots(),
-        ledgerRecords
+        ledgerRecords,
+        trades
       });
-      res.json({ ...positions, ledgerCount: ledgerRecords.length });
+      res.json({ ...positions, ledgerCount: ledgerRecords.length, latestLedgerRecord: ledgerRecords[0] ?? null });
       return;
     }
 
@@ -217,11 +230,17 @@ app.get("/api/open-orders", async (req, res) => {
       ...(market ? { market } : {}),
       ...(assetId ? { asset_id: assetId } : {})
     };
-    const [orders, ledgerRecords] = await Promise.all([openOrderService.list(params), tradeLedger.list()]);
+    const [orders, trades] = await Promise.all([
+      openOrderService.list(params),
+      config.tradingEnabled
+        ? localPortfolioExecutor.listTrades(params).catch(() => [])
+        : Promise.resolve([])
+    ]);
+    const ledgerRecords = await syncedLedgerRecords(trades);
     res.json({
       ...orders,
       orders: orders.enabled
-        ? mergeLedgerOpenOrders(orders.orders, ledgerRecords, { market, assetId })
+        ? mergeLedgerOpenOrders(orders.orders, ledgerRecords, { market, assetId, officialTrades: trades })
         : orders.orders
     });
   } catch (error) {

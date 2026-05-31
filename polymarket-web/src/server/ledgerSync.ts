@@ -9,7 +9,12 @@ export interface LedgerSyncFilter {
   ttlMs?: number;
 }
 
-const defaultLiveFallbackTtlMs = 120_000;
+export interface LedgerSyncResult {
+  records: TradeLedgerRecord[];
+  changed: boolean;
+}
+
+const defaultLiveFallbackTtlMs = 30_000;
 
 export function ledgerMatchedTrades(
   records: TradeLedgerRecord[],
@@ -49,6 +54,46 @@ export function mergeLedgerOpenOrders(
     .map(recordToOpenOrder);
 
   return [...officialOrders, ...localOrders].sort((left, right) => Date.parse(right.createdAt) - Date.parse(left.createdAt));
+}
+
+export function syncLedgerRecordsFromTrades(records: TradeLedgerRecord[], trades: unknown[]): LedgerSyncResult {
+  const fillsByOrderId = fillsFromTrades(trades);
+  let changed = false;
+
+  const next = records.map((record) => {
+    if (!record.exchangeOrderId || isMatchedRecord(record)) {
+      return record;
+    }
+
+    const fills = fillsByOrderId.get(record.exchangeOrderId);
+    if (!fills?.length) {
+      return record;
+    }
+
+    changed = true;
+    const tradeIds = [...new Set([...record.exchangeTradeIds, ...fills.map((fill) => fill.tradeId).filter(Boolean)])];
+    const takingAmount = fills.reduce((sum, fill) => sum + fillTakingAmount(record, fill), 0);
+    const makingAmount = fills.reduce((sum, fill) => sum + fillMakingAmount(record, fill), 0);
+    const hashes = fills.map((fill) => fill.transactionHash).filter(Boolean);
+    const response = {
+      ...asRecord(record.response),
+      status: "matched",
+      success: true,
+      takingAmount: String(roundValue(takingAmount)),
+      makingAmount: String(roundValue(makingAmount)),
+      tradeIDs: tradeIds,
+      transactionsHashes: hashes
+    };
+
+    return {
+      ...record,
+      exchangeStatus: "matched",
+      exchangeTradeIds: tradeIds,
+      response
+    };
+  });
+
+  return { records: next, changed };
 }
 
 function recordToSyntheticTrade(record: TradeLedgerRecord): Record<string, unknown> {
@@ -147,6 +192,54 @@ function orderIdsFromTrades(trades: unknown[]): Set<string> {
   return ids;
 }
 
+interface TradeFill {
+  tradeId: string;
+  size: number;
+  price: number;
+  transactionHash: string;
+}
+
+function fillsFromTrades(trades: unknown[]): Map<string, TradeFill[]> {
+  const fills = new Map<string, TradeFill[]>();
+  for (const item of trades) {
+    const trade = asRecord(item);
+    const fill = {
+      tradeId: stringValue(trade.id),
+      size: numberValue(trade.size),
+      price: numberValue(trade.price),
+      transactionHash: stringValue(trade.transaction_hash ?? trade.transactionHash)
+    };
+    addFill(fills, trade.taker_order_id ?? trade.takerOrderId, fill);
+
+    const makerOrders = Array.isArray(trade.maker_orders) ? trade.maker_orders : [];
+    for (const makerOrder of makerOrders) {
+      const order = asRecord(makerOrder);
+      addFill(fills, order.order_id ?? order.orderId, {
+        ...fill,
+        size: numberValue(order.matched_amount ?? order.size) || fill.size,
+        price: numberValue(order.price) || fill.price
+      });
+    }
+  }
+  return fills;
+}
+
+function addFill(fills: Map<string, TradeFill[]>, orderId: unknown, fill: TradeFill): void {
+  const id = stringValue(orderId);
+  if (!id || fill.size <= 0 || fill.price <= 0) {
+    return;
+  }
+  fills.set(id, [...(fills.get(id) ?? []), fill]);
+}
+
+function fillTakingAmount(record: TradeLedgerRecord, fill: TradeFill): number {
+  return record.side === "BUY" ? fill.size : fill.size * fill.price;
+}
+
+function fillMakingAmount(record: TradeLedgerRecord, fill: TradeFill): number {
+  return record.side === "BUY" ? fill.size * fill.price : fill.size;
+}
+
 function addIfPresent(values: Set<string>, value: unknown): void {
   const text = stringValue(value);
   if (text) {
@@ -165,4 +258,8 @@ function stringValue(value: unknown): string {
 function numberValue(value: unknown): number {
   const parsed = Number(value);
   return Number.isFinite(parsed) ? parsed : 0;
+}
+
+function roundValue(value: number): number {
+  return Math.round(value * 100_000_000) / 100_000_000;
 }

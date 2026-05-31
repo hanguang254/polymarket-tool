@@ -14,6 +14,7 @@ export interface TradeLedgerRecord extends TradeResult {
 export interface TradeLedger {
   append(result: TradeResult): Promise<TradeLedgerRecord>;
   list(): Promise<TradeLedgerRecord[]>;
+  replace(records: TradeLedgerRecord[]): Promise<void>;
 }
 
 export function tradeResultToLedgerRecord(result: TradeResult, localId: string = randomUUID()): TradeLedgerRecord {
@@ -49,6 +50,13 @@ export class JsonTradeLedger implements TradeLedger {
   async list(): Promise<TradeLedgerRecord[]> {
     await this.pending;
     return this.readRecords();
+  }
+
+  async replace(records: TradeLedgerRecord[]): Promise<void> {
+    this.pending = this.pending.then(async () => {
+      await this.writeRecords(records.slice(0, 500));
+    });
+    await this.pending;
   }
 
   private async readRecords(): Promise<TradeLedgerRecord[]> {

@@ -103,6 +103,7 @@ interface PositionsPayload {
   positions: PositionView[];
   totalCount: number;
   ledgerCount?: number;
+  latestLedgerRecord?: unknown;
   openOrders?: OpenOrderView[];
   lastSyncedAt?: string;
   error?: string;
@@ -282,6 +283,15 @@ function shortTime(value: string): string {
   }
   const date = new Date(value);
   return Number.isNaN(date.getTime()) ? value : date.toLocaleString();
+}
+
+function submittedMs(value: unknown): number {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    return 0;
+  }
+  const submittedAt = (value as { submittedAt?: unknown }).submittedAt;
+  const parsed = typeof submittedAt === "string" ? Date.parse(submittedAt) : 0;
+  return Number.isFinite(parsed) ? parsed : 0;
 }
 
 function total(levels: PriceLevel[], index: number): number {
@@ -682,6 +692,11 @@ export default function App() {
       } else {
         const source = data.source === "clob_local" ? "local" : "current";
         setPositionsStatus(`${data.positions.length} ${source}`);
+        if (data.latestLedgerRecord) {
+          setLastTradeResponse((current: unknown) =>
+            submittedMs(data.latestLedgerRecord) >= submittedMs(current) ? data.latestLedgerRecord : current
+          );
+        }
       }
     } catch (error) {
       setPositionsStatus(error instanceof Error ? error.message : "Failed to load positions");
