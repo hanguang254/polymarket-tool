@@ -1,0 +1,29 @@
+[exchange.binance]
+ws_url = "wss://stream.binance.com:9443"
+symbols = [
+  "btcusdt@trade",
+  "ethusdt@trade",
+  "solusdt@trade",
+  "bnbusdt@trade",
+  "xrpusdt@trade",
+  "dogeusdt@trade",
+]
+book_symbols = [
+  "btcusdt@bookTicker",
+  "ethusdt@bookTicker",
+  "solusdt@bookTicker",
+  "bnbusdt@bookTicker",
+  "xrpusdt@bookTicker",
+  "dogeusdt@bookTicker",
+]
+
+[exchange.chainlink]
+ws_url = "wss://ws-live-data.polymarket.com"
+symbols = [
+  "btc/usd",
+  "eth/usd",
+  "sol/usd",
+  "bnb/usd",
+  "xrp/usd",
+  "doge/usd",
+]

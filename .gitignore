@@ -1,0 +1,10 @@
+/target/
+docs/superpowers/
+polymarket-web/node_modules/
+polymarket-web/dist/
+polymarket-web/.env
+polymarket-web/data/
+*.log
+*.err.log
+**/.env
+**/.env.local
