@@ -6,6 +6,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { WebSocketServer, type WebSocket } from "ws";
 import { loadConfig } from "./config.js";
+import { createBalanceService } from "./balance.js";
 import { fetchCryptoPriceToBeat } from "./cryptoPrice.js";
 import { createLocalPortfolioService } from "./localPortfolio.js";
 import { OrderBookStore } from "./orderbook.js";
@@ -31,6 +32,7 @@ const server = http.createServer(app);
 const browserClients = new Set<WebSocket>();
 const orderBooks = new OrderBookStore();
 const tradeService = createTradeService(config);
+const balanceService = createBalanceService(config);
 const openOrderService = createOpenOrderService(config);
 const localPortfolioService = createLocalPortfolioService(config);
 const tradeLedger = new JsonTradeLedger(path.resolve(process.cwd(), "data", "trade-ledger.json"));
@@ -217,6 +219,17 @@ app.get("/api/open-orders", async (req, res) => {
     res.json(orders);
   } catch (error) {
     res.status(400).json({ error: error instanceof Error ? error.message : "Failed to load open orders" });
+  }
+});
+
+app.get("/api/balance", async (req, res) => {
+  try {
+    res.setHeader("Cache-Control", "no-store");
+    const assetId = typeof req.query.asset_id === "string" ? req.query.asset_id : undefined;
+    const refresh = req.query.fresh === "1" || req.query.fresh === "true";
+    res.json(await balanceService.snapshot({ assetId, refresh }));
+  } catch (error) {
+    res.status(400).json({ error: error instanceof Error ? error.message : "Failed to load balance" });
   }
 });
 

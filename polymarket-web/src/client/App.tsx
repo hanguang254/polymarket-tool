@@ -5,12 +5,14 @@ import {
   estimateBinanceDirectionPrediction,
   type BinanceDirectionHistory
 } from "./binanceDirectionPrediction.js";
+import { outcomeBookColumns } from "./bookDepth.js";
 import { appendCurrentPriceTrend, currentPriceRange, type CurrentPriceTrend } from "./currentPriceTrend.js";
 import { linePath, pointY } from "./diffChart.js";
 import { formatMarketCountdown } from "./marketCountdown.js";
 import { resolveTradePrice, type LimitPriceMode } from "./orderPricing.js";
 import { priceMoveFromTarget } from "./priceMove.js";
 import { markPositionToMarket } from "./positionValue.js";
+import { formatPresetSize, presetSizeValue } from "./sizePresets.js";
 import { formatTradeReceipt } from "./tradeReceipt.js";
 
 interface MarketOutcome {
@@ -128,6 +130,15 @@ interface OpenOrdersPayload {
   error?: string;
 }
 
+interface BalancePayload {
+  enabled: boolean;
+  reason?: "trading_disabled" | "missing_private_key" | "missing_rpc_url";
+  collateralBalance: number | null;
+  conditionalBalance: number | null;
+  lastSyncedAt?: string;
+  error?: string;
+}
+
 interface PriceToBeatPayload {
   symbol: string;
   slug: string;
@@ -169,6 +180,7 @@ const diffColors: Record<string, string> = {
 };
 const diffChartWidth = 520;
 const diffChartHeight = 190;
+const sizePresetPercents = [0.25, 0.5, 0.75, 1] as const;
 
 interface StreamMessage {
   type: string;
@@ -318,6 +330,8 @@ export default function App() {
   const [positionsStatus, setPositionsStatus] = useState("Not loaded");
   const [openOrders, setOpenOrders] = useState<OpenOrdersPayload | null>(null);
   const [openOrdersStatus, setOpenOrdersStatus] = useState("No market loaded");
+  const [balance, setBalance] = useState<BalancePayload | null>(null);
+  const [balanceStatus, setBalanceStatus] = useState("No balance");
   const [priceToBeat, setPriceToBeat] = useState<PriceToBeatPayload | null>(null);
   const [priceToBeatStatus, setPriceToBeatStatus] = useState("-");
   const [bookWsStatus, setBookWsStatus] = useState("Idle");
@@ -326,6 +340,7 @@ export default function App() {
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isLoadingPositions, setIsLoadingPositions] = useState(false);
   const [isLoadingOpenOrders, setIsLoadingOpenOrders] = useState(false);
+  const [isLoadingBalance, setIsLoadingBalance] = useState(false);
   const [cancelingOrderId, setCancelingOrderId] = useState<string | null>(null);
   const latestMarketRequestId = useRef(0);
   const priceToBeatRequestId = useRef(0);
@@ -396,6 +411,10 @@ export default function App() {
   const outcomes = market?.outcomes ?? [];
   const selectedOutcome = outcomes.find((outcome) => outcome.assetId === selectedAssetId) ?? outcomes[0];
   const selectedBook = selectedOutcome ? books[selectedOutcome.assetId] : undefined;
+  useEffect(() => {
+    void loadBalance();
+  }, [selectedOutcome?.assetId, config?.tradingEnabled]);
+
   const targetSymbol = priceToBeat?.symbol ?? marketSymbol;
   const targetDigits = priceToBeat?.decimals ?? priceDecimals(targetSymbol);
   const targetPriceRow = priceRows.find((row) => row.symbol === targetSymbol);
@@ -408,6 +427,10 @@ export default function App() {
     binanceDirectionHistory.key === binanceDirectionKey ? binanceDirectionHistory.samples : [];
   const currentTrendMinSpan = Math.max(10 ** -targetDigits * 20, 0.00001);
   const quickDisabled = isSubmitting || isLoading || outcomes.length === 0;
+  const collateralBalance = balance?.collateralBalance ?? null;
+  const conditionalBalance = balance?.conditionalBalance ?? null;
+  const buyPresetDisabled = isLoadingBalance || !balance?.enabled || collateralBalance === null || collateralBalance <= 0;
+  const sellPresetDisabled = isLoadingBalance || !balance?.enabled || conditionalBalance === null || conditionalBalance <= 0;
   const lastTradeReceipt = useMemo(() => formatTradeReceipt(lastTradeResponse), [lastTradeResponse]);
   const marketCountdown = useMemo(() => formatMarketCountdown(market?.endDate, now), [market?.endDate, now]);
   const secondsToExpiry = useMemo(() => {
@@ -445,13 +468,7 @@ export default function App() {
   const predictionConfidence = binancePrediction
     ? directionalConfidence(binancePrediction.signal, binancePrediction.upProbability)
     : null;
-  const depth = useMemo(
-    () => ({
-      asks: [...(selectedBook?.asks ?? [])].slice(0, 8).reverse(),
-      bids: [...(selectedBook?.bids ?? [])].slice(0, 8)
-    }),
-    [selectedBook]
-  );
+  const bookColumns = useMemo(() => outcomeBookColumns(outcomes, books), [books, outcomes]);
 
   useEffect(() => {
     currentMoveRef.current = currentMove;
@@ -630,6 +647,7 @@ export default function App() {
       setStatus(data.status === "dry_run" ? "Dry-run trade captured" : "Trade submitted");
       void refreshPositionsAfterTrade();
       void refreshOpenOrdersAfterTrade();
+      void refreshBalanceAfterTrade();
     } catch (error) {
       const message = error instanceof Error ? error.message : "Trade request failed";
       setLastTradeResponse(message);
@@ -696,6 +714,19 @@ export default function App() {
     return "Unavailable";
   }
 
+  function balanceReason(reason: BalancePayload["reason"] | undefined): string {
+    if (reason === "trading_disabled") {
+      return "Dry run";
+    }
+    if (reason === "missing_private_key") {
+      return "Set PRIVATE_KEY";
+    }
+    if (reason === "missing_rpc_url") {
+      return "Set RPC";
+    }
+    return "Unavailable";
+  }
+
   function positionsReason(reason: PositionsPayload["reason"] | undefined): string {
     if (reason === "missing_api_key") {
       return "Set POLYEDGE_API_KEY";
@@ -713,6 +744,46 @@ export default function App() {
       return "Set POLYGON_RPC_URL";
     }
     return "Unavailable";
+  }
+
+  async function loadBalance(options: { fresh?: boolean; nextStatus?: string } = {}) {
+    if (!selectedOutcome?.assetId) {
+      setBalance(null);
+      setBalanceStatus("No market");
+      return;
+    }
+
+    setIsLoadingBalance(true);
+    setBalanceStatus(options.nextStatus ?? "Loading balance");
+    try {
+      const params = new URLSearchParams({ asset_id: selectedOutcome.assetId, fresh: options.fresh ? "1" : "0" });
+      const response = await fetch(`/api/balance?${params.toString()}`, { cache: "no-store" });
+      const data = (await response.json()) as BalancePayload;
+      if (!response.ok) {
+        throw new Error(data.error || "Failed to load balance");
+      }
+      setBalance(data);
+      if (!data.enabled) {
+        setBalanceStatus(balanceReason(data.reason));
+      } else {
+        const collateral = data.collateralBalance === null ? "-" : money(data.collateralBalance);
+        const shares = data.conditionalBalance === null ? "-" : compact(data.conditionalBalance);
+        setBalanceStatus(`USDC ${collateral} / ${selectedOutcome.name} ${shares}`);
+      }
+    } catch (error) {
+      setBalanceStatus(error instanceof Error ? error.message : "Failed to load balance");
+    } finally {
+      setIsLoadingBalance(false);
+    }
+  }
+
+  async function refreshBalanceAfterTrade() {
+    for (const [index, waitMs] of [0, 1_000, 2_500].entries()) {
+      if (waitMs > 0) {
+        await delay(waitMs);
+      }
+      await loadBalance({ fresh: true, nextStatus: index === 0 ? "Refreshing balance" : `Refreshing balance ${index + 1}/3` });
+    }
   }
 
   async function loadOpenOrders(nextStatus = "Loading") {
@@ -760,6 +831,7 @@ export default function App() {
       }
       setLastTradeResponse(data);
       await loadOpenOrders("Canceled, refreshing");
+      await loadBalance({ fresh: true, nextStatus: "Refreshing balance" });
     } catch (error) {
       const message = error instanceof Error ? error.message : "Failed to cancel order";
       setLastTradeResponse(message);
@@ -784,9 +856,32 @@ export default function App() {
     }
   }
 
+  function pickBookLevel(outcome: MarketOutcome, level: PriceLevel) {
+    setSelectedAssetId(outcome.assetId);
+    updateManualPrice(level.price.toFixed(3));
+  }
+
   function useBestLimitPrice() {
     setLimitPriceMode("best");
     syncLimitPrice(selectedOutcome, "BUY");
+  }
+
+  function applySizePreset(side: Side, percent: number) {
+    if (!selectedOutcome) {
+      return;
+    }
+
+    const value = presetSizeValue({
+      side,
+      orderKind,
+      percent,
+      collateralBalance: balance?.collateralBalance,
+      conditionalBalance: balance?.conditionalBalance,
+      price: priceFor(selectedOutcome, side)
+    });
+    if (value !== null) {
+      setSize(formatPresetSize(value));
+    }
   }
 
   return (
@@ -1009,57 +1104,73 @@ export default function App() {
         </aside>
 
         <section className="book-panel">
-          <div className="book-depth">
-            <div className="book-stats">
-              <div>
-                <span>Bid</span>
-                <strong>{fmt(selectedBook?.bestBid)}</strong>
-              </div>
-              <div>
-                <span>Ask</span>
-                <strong>{fmt(selectedBook?.bestAsk)}</strong>
-              </div>
-              <div>
-                <span>Spread</span>
-                <strong>{fmt(selectedBook?.spread)}</strong>
-              </div>
-              <div>
-                <span>Feed</span>
-                <strong title={selectedBook ? `Book time age ${ms(Math.max(0, now - selectedBook.updatedAt))}` : bookWsStatus}>
-                  {selectedBook
-                    ? `${bookWsStatus} ${ms(Math.max(0, now - (selectedBook.receivedAt ?? lastBookReceivedAt ?? now)))}`
-                    : bookWsStatus}
-                </strong>
-              </div>
-            </div>
+          <div className="book-depth-grid">
+            {bookColumns.map(({ outcome, book, depth: columnDepth }) => (
+              <div
+                className={`book-depth outcome-depth ${outcome.assetId === selectedOutcome?.assetId ? "active" : ""}`}
+                key={outcome.assetId}
+              >
+                <div className="book-stats">
+                  <div>
+                    <span>Bid</span>
+                    <strong>{fmt(book?.bestBid)}</strong>
+                  </div>
+                  <div>
+                    <span>Ask</span>
+                    <strong>{fmt(book?.bestAsk)}</strong>
+                  </div>
+                  <div>
+                    <span>Spread</span>
+                    <strong>{fmt(book?.spread)}</strong>
+                  </div>
+                  <div>
+                    <span>Feed</span>
+                    <strong title={book ? `Book time age ${ms(Math.max(0, now - book.updatedAt))}` : bookWsStatus}>
+                      {book
+                        ? `${bookWsStatus} ${ms(Math.max(0, now - (book.receivedAt ?? lastBookReceivedAt ?? now)))}`
+                        : bookWsStatus}
+                    </strong>
+                  </div>
+                </div>
 
-            <div className="book-head">
-              <span>Price</span>
-              <span>Size</span>
-              <span>Total</span>
-            </div>
-            <div className="levels asks">
-              {depth.asks.map((level, index) => (
-                <button key={`ask-${level.price}`} className="level" onClick={() => updateManualPrice(level.price.toFixed(3))}>
-                  <span>{fmt(level.price)}</span>
-                  <span>{compact(level.size)}</span>
-                  <span>{compact(total(depth.asks, index))}</span>
+                <div className="book-head">
+                  <span>Price</span>
+                  <span>Size</span>
+                  <span>Total</span>
+                </div>
+                <div className="levels asks">
+                  {columnDepth.asks.map((level, index) => (
+                    <button
+                      key={`${outcome.assetId}-ask-${level.price}`}
+                      className="level"
+                      onClick={() => pickBookLevel(outcome, level)}
+                    >
+                      <span>{fmt(level.price)}</span>
+                      <span>{compact(level.size)}</span>
+                      <span>{compact(total(columnDepth.asks, index))}</span>
+                    </button>
+                  ))}
+                </div>
+                <button className="midline" onClick={() => setSelectedAssetId(outcome.assetId)}>
+                  <strong>{outcome.name}</strong>
+                  <span>{fmt(book?.lastTrade?.price)}</span>
                 </button>
-              ))}
-            </div>
-            <div className="midline">
-              <strong>{selectedOutcome?.name || "Outcome"}</strong>
-              <span>{fmt(selectedBook?.lastTrade?.price)}</span>
-            </div>
-            <div className="levels bids">
-              {depth.bids.map((level, index) => (
-                <button key={`bid-${level.price}`} className="level" onClick={() => updateManualPrice(level.price.toFixed(3))}>
-                  <span>{fmt(level.price)}</span>
-                  <span>{compact(level.size)}</span>
-                  <span>{compact(total(depth.bids, index))}</span>
-                </button>
-              ))}
-            </div>
+                <div className="levels bids">
+                  {columnDepth.bids.map((level, index) => (
+                    <button
+                      key={`${outcome.assetId}-bid-${level.price}`}
+                      className="level"
+                      onClick={() => pickBookLevel(outcome, level)}
+                    >
+                      <span>{fmt(level.price)}</span>
+                      <span>{compact(level.size)}</span>
+                      <span>{compact(total(columnDepth.bids, index))}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            ))}
+            {bookColumns.length === 0 ? <div className="empty-state">No market loaded</div> : null}
           </div>
 
           <aside className="book-trade">
@@ -1088,9 +1199,36 @@ export default function App() {
                   <input value={price} onChange={(event) => updateManualPrice(event.target.value)} inputMode="decimal" />
                 </label>
                 <label>
-                  Size
+                  <span className="field-title">
+                    <span>Size</span>
+                    <span>{isLoadingBalance ? "..." : balanceStatus}</span>
+                  </span>
                   <input value={size} onChange={(event) => setSize(event.target.value)} inputMode="decimal" />
                 </label>
+                <div className="size-presets" aria-label="Size presets">
+                  <span>Buy</span>
+                  {sizePresetPercents.map((percent) => (
+                    <button
+                      key={`buy-${percent}`}
+                      type="button"
+                      disabled={buyPresetDisabled}
+                      onClick={() => applySizePreset("BUY", percent)}
+                    >
+                      {Math.round(percent * 100)}%
+                    </button>
+                  ))}
+                  <span>Sell</span>
+                  {sizePresetPercents.map((percent) => (
+                    <button
+                      key={`sell-${percent}`}
+                      type="button"
+                      disabled={sellPresetDisabled}
+                      onClick={() => applySizePreset("SELL", percent)}
+                    >
+                      {Math.round(percent * 100)}%
+                    </button>
+                  ))}
+                </div>
                 <label>
                   Type
                   <select value={orderType} onChange={(event) => setOrderType(event.target.value as OrderType)}>
