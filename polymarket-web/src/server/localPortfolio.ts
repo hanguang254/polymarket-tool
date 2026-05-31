@@ -1,7 +1,9 @@
 import type { OpenOrder, OpenOrderParams, Trade, TradeParams } from "@polymarket/clob-client-v2";
+import { ledgerMatchedTrades, mergeLedgerOpenOrders } from "./ledgerSync.js";
 import { normalizeOpenOrdersPayload, type OpenOrderView } from "./openOrders.js";
 import type { OrderBookSnapshot } from "./orderbook.js";
 import type { PositionExposure, PositionView } from "./positions.js";
+import type { TradeLedgerRecord } from "./tradeLedger.js";
 import { createAuthenticatedClobClient, type TradingConfig } from "./trading.js";
 
 export interface LocalPortfolioMarket {
@@ -35,6 +37,12 @@ export interface LocalPortfolioResponse extends LocalPortfolioSummary {
 export interface LocalPortfolioExecutor {
   listTrades(params?: TradeParams): Promise<Trade[]>;
   listOpenOrders(params?: OpenOrderParams): Promise<OpenOrder[]>;
+}
+
+export interface LocalPortfolioSnapshotOptions {
+  books: OrderBookSnapshot[];
+  market?: LocalPortfolioMarket;
+  ledgerRecords?: TradeLedgerRecord[];
 }
 
 interface ExposureAccumulator extends PositionExposure {
@@ -106,43 +114,66 @@ export function summarizeLocalPositions(input: LocalPortfolioInput): LocalPortfo
 }
 
 export function createClobLocalPortfolioExecutor(config: TradingConfig): LocalPortfolioExecutor {
+  let clientPromise: ReturnType<typeof createAuthenticatedClobClient> | null = null;
+
+  function client() {
+    if (!clientPromise) {
+      clientPromise = createAuthenticatedClobClient(config).catch((error) => {
+        clientPromise = null;
+        throw error;
+      });
+    }
+    return clientPromise;
+  }
+
   return {
     async listTrades(params?: TradeParams): Promise<Trade[]> {
-      const client = await createAuthenticatedClobClient(config);
-      return client.getTrades(params, true);
+      return (await client()).getTrades(params, true);
     },
     async listOpenOrders(params?: OpenOrderParams): Promise<OpenOrder[]> {
-      const client = await createAuthenticatedClobClient(config);
-      return client.getOpenOrders(params, true);
+      return (await client()).getOpenOrders(params, true);
     }
   };
 }
 
 export function createLocalPortfolioService(config: TradingConfig, executor = createClobLocalPortfolioExecutor(config)) {
   return {
-    async snapshot(options: { market?: LocalPortfolioMarket; books: OrderBookSnapshot[] }): Promise<LocalPortfolioResponse> {
+    async snapshot(options: LocalPortfolioSnapshotOptions): Promise<LocalPortfolioResponse> {
       const reason = unavailableReason(config);
       if (reason) {
         return emptyResponse(reason);
       }
 
       const params = options.market?.conditionId ? { market: options.market.conditionId } : undefined;
+      const ledgerRecords = options.ledgerRecords ?? [];
       const [trades, openOrders] = await Promise.all([
         executor.listTrades(params),
         executor.listOpenOrders(params)
       ]);
+      const combinedTrades = [
+        ...trades,
+        ...ledgerMatchedTrades(ledgerRecords, trades, options.market?.conditionId)
+      ];
       const summary = summarizeLocalPositions({
-        trades,
+        trades: combinedTrades,
         books: options.books,
         market: options.market
       });
+      const normalizedOpenOrders = mergeLedgerOpenOrders(
+        normalizeOpenOrdersPayload(openOrders),
+        ledgerRecords,
+        {
+          market: options.market?.conditionId,
+          officialTrades: trades
+        }
+      );
 
       return {
         enabled: true,
         source: "clob_local",
         positions: summary.positions,
         totalCount: summary.positions.length,
-        openOrders: normalizeOpenOrdersPayload(openOrders),
+        openOrders: normalizedOpenOrders,
         lastSyncedAt: new Date().toISOString()
       };
     }

@@ -8,6 +8,7 @@ import { WebSocketServer, type WebSocket } from "ws";
 import { loadConfig } from "./config.js";
 import { createBalanceService } from "./balance.js";
 import { fetchCryptoPriceToBeat } from "./cryptoPrice.js";
+import { mergeLedgerOpenOrders } from "./ledgerSync.js";
 import { createLocalPortfolioService } from "./localPortfolio.js";
 import { OrderBookStore } from "./orderbook.js";
 import {
@@ -189,7 +190,8 @@ app.get("/api/positions", async (_req, res) => {
 
       const positions = await localPortfolioService.snapshot({
         market: localPortfolioMarket(currentMarket),
-        books: orderBooks.getAllSnapshots()
+        books: orderBooks.getAllSnapshots(),
+        ledgerRecords
       });
       res.json({ ...positions, ledgerCount: ledgerRecords.length });
       return;
@@ -215,8 +217,13 @@ app.get("/api/open-orders", async (req, res) => {
       ...(market ? { market } : {}),
       ...(assetId ? { asset_id: assetId } : {})
     };
-    const orders = await openOrderService.list(params);
-    res.json(orders);
+    const [orders, ledgerRecords] = await Promise.all([openOrderService.list(params), tradeLedger.list()]);
+    res.json({
+      ...orders,
+      orders: orders.enabled
+        ? mergeLedgerOpenOrders(orders.orders, ledgerRecords, { market, assetId })
+        : orders.orders
+    });
   } catch (error) {
     res.status(400).json({ error: error instanceof Error ? error.message : "Failed to load open orders" });
   }

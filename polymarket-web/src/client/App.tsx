@@ -645,9 +645,7 @@ export default function App() {
       }
       setLastTradeResponse(data);
       setStatus(data.status === "dry_run" ? "Dry-run trade captured" : "Trade submitted");
-      void refreshPositionsAfterTrade();
-      void refreshOpenOrdersAfterTrade();
-      void refreshBalanceAfterTrade();
+      void refreshPortfolioAfterTrade();
     } catch (error) {
       const message = error instanceof Error ? error.message : "Trade request failed";
       setLastTradeResponse(message);
@@ -692,12 +690,14 @@ export default function App() {
     }
   }
 
-  async function refreshPositionsAfterTrade() {
-    for (const [index, waitMs] of [0, 1_000, 2_500, 5_000, 9_000].entries()) {
+  async function refreshPortfolioAfterTrade() {
+    for (const [index, waitMs] of [0, 750, 1_750, 3_500, 7_000, 13_000, 22_000].entries()) {
       if (waitMs > 0) {
         await delay(waitMs);
       }
-      await loadPositions(index === 0 ? "Refreshing positions" : `Refreshing positions ${index + 1}/5`);
+      await loadPositions(index === 0 ? "Refreshing positions" : `Refreshing positions ${index + 1}/7`);
+      await loadOpenOrders(index === 0 ? "Refreshing open orders" : `Refreshing open orders ${index + 1}/7`);
+      await loadBalance({ fresh: true, nextStatus: index === 0 ? "Refreshing balance" : `Refreshing balance ${index + 1}/7` });
     }
   }
 
@@ -777,15 +777,6 @@ export default function App() {
     }
   }
 
-  async function refreshBalanceAfterTrade() {
-    for (const [index, waitMs] of [0, 1_000, 2_500].entries()) {
-      if (waitMs > 0) {
-        await delay(waitMs);
-      }
-      await loadBalance({ fresh: true, nextStatus: index === 0 ? "Refreshing balance" : `Refreshing balance ${index + 1}/3` });
-    }
-  }
-
   async function loadOpenOrders(nextStatus = "Loading") {
     if (!market?.conditionId) {
       setOpenOrders(null);
@@ -811,15 +802,6 @@ export default function App() {
     }
   }
 
-  async function refreshOpenOrdersAfterTrade() {
-    for (const [index, waitMs] of [0, 1_000, 2_500].entries()) {
-      if (waitMs > 0) {
-        await delay(waitMs);
-      }
-      await loadOpenOrders(index === 0 ? "Refreshing open orders" : `Refreshing open orders ${index + 1}/3`);
-    }
-  }
-
   async function cancelOpenOrder(orderId: string) {
     setCancelingOrderId(orderId);
     setOpenOrdersStatus("Canceling order");
@@ -831,6 +813,7 @@ export default function App() {
       }
       setLastTradeResponse(data);
       await loadOpenOrders("Canceled, refreshing");
+      await loadPositions("Canceled, refreshing positions");
       await loadBalance({ fresh: true, nextStatus: "Refreshing balance" });
     } catch (error) {
       const message = error instanceof Error ? error.message : "Failed to cancel order";

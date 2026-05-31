@@ -60,14 +60,24 @@ export function normalizeOpenOrdersPayload(orders: OpenOrder[]): OpenOrderView[]
 }
 
 export function createClobOpenOrderExecutor(config: TradingConfig): OpenOrderExecutor {
+  let clientPromise: ReturnType<typeof createAuthenticatedClobClient> | null = null;
+
+  function client() {
+    if (!clientPromise) {
+      clientPromise = createAuthenticatedClobClient(config).catch((error) => {
+        clientPromise = null;
+        throw error;
+      });
+    }
+    return clientPromise;
+  }
+
   return {
     async listOpenOrders(params?: OpenOrderParams): Promise<OpenOrder[]> {
-      const client = await createAuthenticatedClobClient(config);
-      return client.getOpenOrders(params);
+      return (await client()).getOpenOrders(params);
     },
     async cancelOrder(orderId: string): Promise<unknown> {
-      const client = await createAuthenticatedClobClient(config);
-      return client.cancelOrder({ orderID: orderId });
+      return (await client()).cancelOrder({ orderID: orderId });
     }
   };
 }

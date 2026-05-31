@@ -189,4 +189,71 @@ describe("createLocalPortfolioService", () => {
     expect(executor.listTrades).toHaveBeenCalledWith({ market: "condition-1" });
     expect(executor.listOpenOrders).toHaveBeenCalledWith({ market: "condition-1" });
   });
+
+  test("uses matched ledger records as a temporary position while CLOB trade indexing catches up", async () => {
+    const executor: LocalPortfolioExecutor = {
+      listTrades: vi.fn().mockResolvedValue([]),
+      listOpenOrders: vi.fn().mockResolvedValue([])
+    };
+    const service = createLocalPortfolioService(config, executor);
+
+    await expect(
+      service.snapshot({
+        market: {
+          conditionId: "condition-1",
+          question: "BTC Up",
+          outcomes: [{ assetId: "asset-up", name: "Up" }]
+        },
+        books: [
+          {
+            assetId: "asset-up",
+            market: "condition-1",
+            bids: [],
+            asks: [],
+            bestBid: 0.8,
+            bestAsk: 0.81,
+            spread: 0.01,
+            updatedAt: 1,
+            receivedAt: 1
+          }
+        ],
+        ledgerRecords: [
+          {
+            localId: "local-1",
+            exchangeOrderId: "0xorder1",
+            exchangeTradeIds: [],
+            exchangeStatus: "matched",
+            recordedAt: "2026-05-31T10:00:01.000Z",
+            status: "submitted",
+            assetId: "asset-up",
+            outcome: "Up",
+            marketId: "condition-1",
+            marketSlug: "btc-updown",
+            question: "BTC Up",
+            side: "BUY",
+            orderKind: "limit",
+            orderType: "GTC",
+            price: 0.78,
+            size: 10,
+            response: { status: "matched", takingAmount: "10", makingAmount: "7.8" },
+            submittedAt: "2026-05-31T10:00:00.000Z"
+          }
+        ]
+      })
+    ).resolves.toMatchObject({
+      positions: [
+        {
+          marketId: "condition-1",
+          pnlUsdc: 0.2,
+          exposures: [
+            {
+              tokenId: "asset-up",
+              shares: 10,
+              costUsdc: 7.8
+            }
+          ]
+        }
+      ]
+    });
+  });
 });
